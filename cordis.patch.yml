@@ -1,0 +1,9 @@
+# SSH Remote bundle: one Host row plus its Web client half.
+# Add remote hosts under this row's `hosts` list, or from the panel at runtime.
+- insert:
+    - id: ssh-remote
+      name: '@local/dsh-ssh-remote'
+      config:
+        hosts: []
+        connectTimeoutSec: 10
+        commandTimeoutMs: 120000

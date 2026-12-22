@@ -1,0 +1,56 @@
+{
+  "name": "@local/dsh-ssh-remote",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SSH Remote: connect to remote workspaces over SSH from the Harness Web UI and from agent tools.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "mount.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "DetLFY",
+  "homepage": "https://github.com/DetLFY/dsh-ssh-remote#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DetLFY/dsh-ssh-remote.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DetLFY/dsh-ssh-remote/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "ssh",
+    "remote-workspace",
+    "plugin"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check mount.js && node --check client.js"
+  }
+}

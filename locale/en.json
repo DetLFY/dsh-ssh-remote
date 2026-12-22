@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH Remote",
+    "description": "Connect to remote workspaces over SSH: browse and edit remote files, run commands, and expose the same hosts to the agent."
+  }
+}
