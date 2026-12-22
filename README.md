@@ -223,6 +223,36 @@ The Plugin Manager selects the source. For reproducible installations, pin a ful
 commit as shown above. A Git installation is not updated automatically when the
 branch advances.
 
+### Switching from a local-directory installation
+
+A bundle installed from a local directory is recorded in the DSH profile as a link
+dependency. Remove that bundle through Plugin Manager before installing a Git
+specification for the same package name, and before deleting the local directory.
+Deleting a linked directory while the profile still references it causes plugin
+metadata failures such as `ENOENT ...\locale` and can prevent startup.
+
+Recovery:
+
+1. Restore the complete package at the original local path (for example, extract the
+   matching release ZIP there).
+2. Start DSH and uninstall the bundle from Plugin Manager.
+3. Confirm that the profile no longer references the local path.
+4. Install the Git target, then delete the old local directory.
+
+Inspect the active profile with:
+
+```powershell
+$profile = "$env:USERPROFILE\.dsh\profiles\desktop"
+Get-Content "$profile\package.json"
+Get-Item "$profile\node_modules\@local\dsh-ssh-remote" |
+  Format-List FullName, LinkType, Target
+Get-ChildItem "$env:USERPROFILE\.dsh\profiles" -Directory
+```
+
+`dependencies["@local/dsh-ssh-remote"]` must no longer use a `link:` specification
+after switching to the Git installation. Do not delete a local checkout that is still
+linked from the profile.
+
 ### Verification
 
 After installation and activation:
