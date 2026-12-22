@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { decodeLocalComponent, encodeLocalComponent, isPosixAbsolutePath, isWindows, pathInside } from './platform.js';
 
 const REMOTE_TARGET = Symbol('dsh.sshRemoteTarget');
 const STORE_VERSION = 1;
@@ -403,7 +404,7 @@ export function createRemoteMounts(deps) {
     const normalized = resolve(path);
     let best;
     for (const mount of mounts.values()) {
-      if (normalized !== mount.localRoot && !normalized.startsWith(`${mount.localRoot}${sep}`)) continue;
+      if (!pathInside(mount.localRoot, normalized)) continue;
       if (best === undefined || mount.localRoot.length > best.localRoot.length) best = mount;
     }
     if (best !== undefined) return best;
@@ -412,20 +413,28 @@ export function createRemoteMounts(deps) {
     // belong to the host's execution world.
     for (const mount of mounts.values()) {
       const root = hostRootFor(mount.hostId);
-      if (normalized === root || normalized.startsWith(`${root}${sep}`)) return mount;
+      if (pathInside(root, normalized)) return mount;
     }
     return undefined;
   }
 
   function mapLocalToRemote(mount, localPath) {
     const normalized = resolve(localPath);
-    if (normalized === mount.localRoot || normalized.startsWith(`${mount.localRoot}${sep}`)) {
-      const rel = relative(mount.localRoot, normalized).split(sep).join('/');
+    if (pathInside(mount.localRoot, normalized)) {
+      const rel = relative(mount.localRoot, normalized)
+        .split(sep)
+        .filter(Boolean)
+        .map((part) => decodeLocalComponent(part))
+        .join('/');
       return rel === '' ? mount.remoteRoot : remoteNormalize(posix.join(mount.remoteRoot, rel));
     }
     const hostRoot = hostRootFor(mount.hostId);
-    if (normalized === hostRoot || normalized.startsWith(`${hostRoot}${sep}`)) {
-      const rel = relative(hostRoot, normalized).split(sep).join('/');
+    if (pathInside(hostRoot, normalized)) {
+      const rel = relative(hostRoot, normalized)
+        .split(sep)
+        .filter(Boolean)
+        .map((part) => decodeLocalComponent(part))
+        .join('/');
       return remoteNormalize(`/${rel}`);
     }
     throw new Error(`"${localPath}" is outside the mounted remote workspace.`);
@@ -436,7 +445,10 @@ export function createRemoteMounts(deps) {
   }
 
   function localPathFor(mount, remotePath) {
-    const parts = remoteNormalize(remotePath).split('/').filter(Boolean);
+    const parts = remoteNormalize(remotePath)
+      .split('/')
+      .filter(Boolean)
+      .map((part) => encodeLocalComponent(part));
     const root = hostRootFor(mount.hostId);
     return parts.length === 0 ? root : join(root, ...parts);
   }
@@ -444,18 +456,18 @@ export function createRemoteMounts(deps) {
   function isKnownLocalPath(path) {
     const normalized = resolve(path);
     const home = dshHome();
-    if (normalized === home || normalized.startsWith(`${home}${sep}`)) return true;
+    if (pathInside(home, normalized)) return true;
     const extraRoots = typeof getLocalRoots === 'function' ? getLocalRoots() : [];
     for (const root of Array.isArray(extraRoots) ? extraRoots : []) {
       if (typeof root !== 'string' || root === '') continue;
-      if (normalized === root || normalized.startsWith(`${root}${sep}`)) return true;
+      if (pathInside(root, normalized)) return true;
     }
     const registry = ctx.get('workspaceRegistry');
     if (registry !== undefined && registry !== null && typeof registry.list === 'function') {
       try {
         for (const workspace of registry.list()) {
           if (typeof workspace?.path !== 'string') continue;
-          if (normalized === workspace.path || normalized.startsWith(`${workspace.path}${sep}`)) return true;
+          if (pathInside(workspace.path, normalized)) return true;
         }
       } catch {
         // registry not ready
@@ -466,6 +478,15 @@ export function createRemoteMounts(deps) {
 
   function locate(path, cwd) {
     if (typeof path !== 'string' || path === '') return undefined;
+    const cwdMount =
+      typeof cwd === 'string' && cwd !== '' ? findMountForLocalPath(resolve(cwd)) : undefined;
+    // On Windows path.isAbsolute('/home/user') is true and resolve() would map
+    // it to the current drive. Inside a remote mount a leading-slash path is a
+    // POSIX remote path, not a local drive path; local paths use a drive letter
+    // or a UNC prefix.
+    if (isWindows() && cwdMount !== undefined && isPosixAbsolutePath(path)) {
+      return { mount: cwdMount, remotePath: remoteNormalize(path) };
+    }
     const absolute = isAbsolute(path) ? resolve(path) : undefined;
     if (absolute !== undefined) {
       const mount = findMountForLocalPath(absolute);
@@ -475,8 +496,6 @@ export function createRemoteMounts(deps) {
       // hatch that lets a Session switch back to a local workspace.
       if (isKnownLocalPath(absolute) && existsSync(absolute)) return undefined;
     }
-    if (typeof cwd !== 'string' || cwd === '') return undefined;
-    const cwdMount = findMountForLocalPath(resolve(cwd));
     if (cwdMount === undefined) return undefined;
     if (isAbsolute(path)) return { mount: cwdMount, remotePath: remoteNormalize(path) };
     const remoteCwd = mapLocalToRemote(cwdMount, resolve(cwd));
@@ -1090,7 +1109,10 @@ function dshHome() {
 
 function defaultLocalRoot(hostId, remoteRoot) {
   const base = join(dshHome(), 'ssh-remote', 'roots', hostId);
-  const parts = remoteNormalize(remoteRoot).split('/').filter(Boolean);
+  const parts = remoteNormalize(remoteRoot)
+    .split('/')
+    .filter(Boolean)
+    .map((part) => encodeLocalComponent(part));
   return parts.length === 0 ? base : join(base, ...parts);
 }
 

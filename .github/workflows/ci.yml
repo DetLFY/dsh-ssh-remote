@@ -24,7 +24,32 @@ jobs:
           node --check index.js
           node --check mount.js
           node --check client.js
+          node --check platform.js
+
+      - name: Run platform helper tests
+        run: node --test test/platform.test.mjs
 
       - name: Validate JSON files
         run: |
           node -e "for (const f of ['package.json', 'locale/en.json', 'locale/zh.json']) JSON.parse(require('node:fs').readFileSync(f, 'utf8')); console.log('JSON ok')"
+
+  windows-platform:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check index.js
+          node --check mount.js
+          node --check client.js
+          node --check platform.js
+
+      - name: Run platform helper tests
+        run: node --test test/platform.test.mjs

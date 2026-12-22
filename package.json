@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-ssh-remote",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "SSH Remote: connect to remote workspaces over SSH from the Harness Web UI and from agent tools.",
   "type": "module",
@@ -18,7 +18,8 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "platform.js"
   ],
   "dsh": {
     "bundle": {
@@ -51,6 +52,7 @@
     "plugin"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check mount.js && node --check client.js"
+    "check": "node --check index.js && node --check mount.js && node --check client.js && node --check platform.js && node --test test/platform.test.mjs",
+    "test": "node --test test/platform.test.mjs"
   }
 }

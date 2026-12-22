@@ -18,8 +18,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { chmod, lstat, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { createRemoteMounts } from './mount.js';
+import { isWindows, quoteSshConfigArgument, sshMultiplexingOptions, usesSshMultiplexing } from './platform.js';
 
 /** Cordis plugin name. */
 export const name = 'ssh-remote';
@@ -259,8 +260,9 @@ function createRuntime(ctx, rawConfig) {
   function controlDirectoryPath() {
     const suffix = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
     // Keep the multiplexing path short: OpenSSH rejects ControlPath values over
-    // 104 bytes, and macOS' per-user temp directory alone can exceed that.
-    return join(process.platform === 'win32' ? tmpdir() : '/tmp', `dsh-ssh-${suffix}`);
+    // 104 bytes, and macOS' per-user temp directory alone can exceed that. This
+    // path is used only on Hosts where SSH multiplexing is enabled.
+    return join('/tmp', `dsh-ssh-${suffix}`);
   }
 
   function controlPath() {
@@ -268,6 +270,7 @@ function createRuntime(ctx, rawConfig) {
   }
 
   async function ensureControlDirectory() {
+    if (!usesSshMultiplexing()) return undefined;
     const directory = controlDirectoryPath();
     // The OS may clean /tmp between operations (macOS purges it after idle
     // periods), so recreate the directory every time instead of caching it.
@@ -284,14 +287,16 @@ function createRuntime(ctx, rawConfig) {
   }
 
   function isControlPathFailure(stderr) {
-    return typeof stderr === 'string' && stderr.includes('cannot bind to path');
+    return usesSshMultiplexing() && typeof stderr === 'string' && stderr.includes('cannot bind to path');
   }
 
   function knownHostsOption() {
     const files = [knownHostsPath];
     const userKnownHosts = join(homedir(), '.ssh', 'known_hosts');
     if (existsSync(userKnownHosts)) files.push(userKnownHosts);
-    return `UserKnownHostsFile=${files.join(' ')}`;
+    // Quote each path so local user profiles containing spaces (common on
+    // Windows) remain a single OpenSSH configuration value.
+    return `UserKnownHostsFile=${files.map(quoteSshConfigArgument).join(' ')}`;
   }
 
   function sshFlags(host) {
@@ -311,13 +316,8 @@ function createRuntime(ctx, rawConfig) {
       'StrictHostKeyChecking=accept-new',
       '-o',
       knownHostsOption(),
-      '-o',
-      'ControlMaster=auto',
-      '-o',
-      `ControlPath=${controlPath()}`,
-      '-o',
-      'ControlPersist=300',
     ];
+    if (usesSshMultiplexing()) flags.push(...sshMultiplexingOptions(controlPath()));
     if (host.port !== undefined) flags.push('-p', String(host.port));
     if (host.identityFile !== undefined) flags.push('-i', expandHome(host.identityFile));
     if (host.proxyJump !== undefined) flags.push('-J', host.proxyJump);
@@ -335,7 +335,7 @@ function createRuntime(ctx, rawConfig) {
 
   async function runSsh(host, script, options = {}) {
     await ensureControlDirectory();
-    const invoke = () => runProcess('ssh', [...sshFlags(host), destination(host), script], options);
+    const invoke = () => runProcess(config.sshCommand, [...sshFlags(host), destination(host), script], options);
     const first = await invoke();
     if (first.code !== 0 && isControlPathFailure(first.stderr)) {
       // The multiplexing socket directory vanished between mkdir and bind. The
@@ -348,7 +348,7 @@ function createRuntime(ctx, rawConfig) {
 
   async function runSshBytes(host, script, options = {}) {
     await ensureControlDirectory();
-    const invoke = () => runProcessBytes('ssh', [...sshFlags(host), destination(host), script], options);
+    const invoke = () => runProcessBytes(config.sshCommand, [...sshFlags(host), destination(host), script], options);
     const first = await invoke();
     if (first.code !== 0 && isControlPathFailure(first.stderr)) {
       await ensureControlDirectory();
@@ -358,9 +358,10 @@ function createRuntime(ctx, rawConfig) {
   }
 
   async function closeMaster(host) {
+    if (!usesSshMultiplexing()) return;
     try {
       await ensureControlDirectory();
-      await runProcess('ssh', [...sshFlags(host), '-O', 'exit', destination(host)], { timeoutMs: 8000 });
+      await runProcess(config.sshCommand, [...sshFlags(host), '-O', 'exit', destination(host)], { timeoutMs: 8000 });
     } finally {
       // A master that was already gone is not an error.
     }
@@ -679,13 +680,16 @@ function createRuntime(ctx, rawConfig) {
           ok: true,
           action,
           summary,
-          hosts: hosts.map((host) => ({
-            id: host.id,
-            name: host.name,
-            target: host.target,
-            status: host.status,
-            remoteRoot: host.remoteRoot,
-          })),
+          hosts: hosts.map((host) => {
+            const item = {
+              id: host.id,
+              name: host.name,
+              target: host.target,
+              status: host.status,
+            };
+            if (host.remoteRoot !== undefined) item.remoteRoot = host.remoteRoot;
+            return item;
+          }),
         };
       }
       case 'connect': {
@@ -1179,7 +1183,27 @@ function normalizeConfig(raw) {
     maxTransferBytes: clampInteger(source.maxTransferBytes, 1024, 512 * 1024 * 1024, 64 * 1024 * 1024),
     transferTimeoutMs: clampInteger(source.transferTimeoutMs, 1000, 60 * 60 * 1000, 10 * 60 * 1000),
     localRoots: normalizeLocalRoots(source.localRoots),
+    sshCommand: normalizeSshCommand(source.sshCommand),
   };
+}
+
+function defaultSshCommand() {
+  if (isWindows()) {
+    const systemRoot = process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows';
+    const systemSsh = join(systemRoot, 'System32', 'OpenSSH', 'ssh.exe');
+    if (existsSync(systemSsh)) return systemSsh;
+  }
+  return 'ssh';
+}
+
+function normalizeSshCommand(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return defaultSshCommand();
+  const command = expandHome(String(value).trim());
+  if (/[\r\n]/.test(command)) {
+    console.warn('[ssh-remote] ignored invalid sshCommand containing a newline; using the default SSH executable');
+    return defaultSshCommand();
+  }
+  return command;
 }
 
 function normalizeLocalRoots(value) {
@@ -1287,7 +1311,7 @@ function timeoutOf(value) {
 
 function expandHome(path) {
   if (path === '~') return homedir();
-  if (path.startsWith('~/')) return join(homedir(), path.slice(2));
+  if (path.startsWith('~/') || (isWindows() && path.startsWith('~\\'))) return join(homedir(), path.slice(2));
   return path;
 }
 

@@ -8,9 +8,10 @@ and has no build step.
 
 ## Status
 
-- Version: 0.1.0.
+- Version: 0.2.0.
 - Verified against DSH 0.3.0-rc.4 (desktop profile, macOS).
-- Windows Host support is not implemented; see [Windows Hosts](#windows-hosts).
+- Windows Host support is experimental in 0.2.0 and was not exercised on Windows
+  hardware during this release; see [Windows Hosts](#windows-hosts).
 - The bundle integrates with internal DSH services (`ctx.fs`, `ctx.tools`,
   `ctx.on('tools/execute')`, `webServer`, `workspaceRegistry`, `sessionQuery`).
   These interfaces are not stable across DSH releases. Re-test after upgrading
@@ -44,8 +45,9 @@ and has no build step.
 
 - Password and keyboard-interactive authentication are not supported. The plugin
   runs with `BatchMode=yes`; only keys and ssh-agent identities can authenticate.
-- Windows as the DSH Host is not supported in 0.1.0 (see
-  [Windows Hosts](#windows-hosts)).
+- Windows Host support is experimental and has not been verified on Windows
+  hardware in this release. Native Win32-OpenSSH multiplexing is not supported;
+  the Windows transport opens one SSH process per operation.
 - Commands and tools inside a mounted workspace run on the remote host. They do
   not execute on the local machine and cannot read local files unless the file is
   transferred first.
@@ -59,18 +61,19 @@ and has no build step.
   sidebar position can change; Session history and working directories are
   preserved.
 - Git installation is supported. No npm package is published.
-- Automated CI covers syntax and JSON validity only; integration tests require an
-  SSH server and are not included.
+- Automated CI covers syntax, JSON validity, and platform helper unit tests only;
+  integration tests require an SSH server and are not included.
 
 ## Architecture
 
-The package contains three code files:
+The package contains four code modules:
 
 | File | Role |
 | --- | --- |
 | `index.js` | Host Cordis plugin. Registers the `ssh_remote` tool and the panel HTTP route, owns SSH process execution, host state, connection intent, and file transfer. |
 | `mount.js` | Mount registry and virtual-filesystem bridge. Wraps `ctx.fs`, intercepts `tools/execute` for `bash`/`grep`/`glob`, and manages workspace and Session visibility. |
 | `client.js` | Browser module. Registers the **SSH Remote** sidebar item and panel; communicates with the Host through the same-origin JSON route. |
+| `platform.js` | Platform helpers: Windows/POSIX path containment, anchor component encoding, OpenSSH path quoting, and the Windows multiplexing decision. |
 
 `cordis.patch.yml` inserts the Host row and points at `@local/dsh-ssh-remote`.
 The Web client is declared in `package.json` under `dsh.client`.
@@ -92,19 +95,24 @@ paths; key material remains in the user's SSH configuration.
 
 ### Connection transport
 
-The plugin spawns the system `ssh` executable. Relevant options:
+The plugin spawns the `ssh` executable selected by `sshCommand` (default `ssh`).
+Relevant options:
 
 - `BatchMode=yes`, `StrictHostKeyChecking=accept-new`.
-- `ControlMaster=auto`, `ControlPersist=300`.
-- `ControlPath=/tmp/dsh-ssh-<uid>/%C`, kept short for the OpenSSH `ControlPath`
-  length limit.
+- On POSIX Hosts: `ControlMaster=auto`, `ControlPersist=300`, and
+  `ControlPath=/tmp/dsh-ssh-<uid>/%C` (kept short for the OpenSSH `ControlPath`
+  length limit).
+- On Windows Hosts: `ControlMaster`, `ControlPath`, and `ControlPersist` are
+  omitted. Native Win32-OpenSSH does not implement client-side ControlMaster;
+  each operation opens a new SSH connection.
 - `ForwardAgent=no`, `ForwardX11=no`, `ForwardX11Trusted=no`.
 
-The control directory is validated before every operation: it must be a real
-directory owned by the current user, with mode `0700`. The operating system may
-purge `/tmp`; the directory is therefore recreated on each operation. A
-`cannot bind to path` failure is retried once after recreation. The failure occurs
-before the remote command executes, so the retry is safe.
+On POSIX Hosts, the control directory is validated before every operation: it
+must be a real directory owned by the current user, with mode `0700`. The
+operating system may purge `/tmp`; the directory is therefore recreated on each
+operation. A `cannot bind to path` failure is retried once after recreation. The
+failure occurs before the remote command executes, so the retry is safe. Windows
+does not use a control directory.
 
 A connection attempt is single-flight per host. Startup reconnection and lazy
 connection attempts share the same in-flight operation.
@@ -129,9 +137,9 @@ does not change its intent. Removing a host deletes its intent entry.
 ## Requirements
 
 - DSH 0.3.0-rc.4 (verified). Other DSH versions are untested.
-- DSH on macOS or Linux with the system OpenSSH client (`ssh`). The current
-  implementation is verified on macOS. Windows Hosts are not supported in 0.1.0;
-  see [Windows Hosts](#windows-hosts).
+- DSH on macOS, Linux, or Windows with the OpenSSH client (`ssh`; on Windows
+  normally `ssh.exe`). The POSIX path is verified on macOS. Windows Host support
+  is experimental in 0.2.0; see [Windows Hosts](#windows-hosts).
 - Remote hosts with a POSIX shell and the following utilities: `sh`, `find`,
   `grep`, `stat`, `base64`, `head`, `tail`, `wc`, `cat`, `mkdir`.
 - Non-interactive SSH authentication: an SSH key or an ssh-agent identity. The
@@ -139,21 +147,38 @@ does not change its intent. Removing a host deletes its intent entry.
 
 ### Windows Hosts
 
-Version 0.1.0 does not support Windows as the DSH Host side. The SSH transport
-unconditionally passes `ControlMaster=auto`, `ControlPath=...`, and
-`ControlPersist=300`. Native Win32-OpenSSH does not implement client-side
-ControlMaster multiplexing, so these options are expected to fail before a
-connection is established. The control-directory implementation also assumes
-POSIX file ownership and permission semantics.
+Version 0.2.0 adds a Windows Host code path. It is experimental: the path and
+platform helpers are unit-tested on POSIX CI, but the end-to-end path was not
+exercised on Windows hardware during this release.
 
-A Windows port would require at least one of:
+- **Transport**: multiplexing is disabled on `win32`. The plugin omits
+  `ControlMaster`, `ControlPath`, and `ControlPersist` and starts one `ssh`
+  process per operation. `connect` and `disconnect` continue to govern whether
+  new connections are permitted, but no persistent master socket exists. Expect
+  higher per-operation latency than a multiplexed POSIX connection.
+- **Control directory**: Windows does not use `/tmp/dsh-ssh-<uid>`, UID checks,
+  or POSIX mode checks.
+- **Paths**: local path containment is case-insensitive on Windows. Drive-letter
+  and UNC paths are supported. While the Session cwd is a remote mount, a path
+  beginning with `/` is a POSIX remote path, not a current-drive local path.
+- **Anchor names**: remote path components containing characters Windows forbids
+  (`< > : " / \ | ? *` or control characters), Windows device names, and
+  trailing dots or spaces are percent-encoded in the local anchor. The mapping
+  is reversible. `~\` and `~/` are both accepted for local home expansion.
+- **Known-host path**: OpenSSH config paths are quoted, so user profiles with
+  spaces are valid.
+- **SSH executable and authentication**: `sshCommand` selects the executable.
+  On Windows, when `sshCommand` is not set, the default is
+  `%SystemRoot%\System32\OpenSSH\ssh.exe` if it exists and `ssh` otherwise. Native
+  Windows OpenSSH and its ssh-agent service are the expected configuration; enable
+  the Windows **OpenSSH Client** optional feature if `ssh.exe` is absent. The
+  remote host must still provide a POSIX shell.
 
-- a non-multiplexed Windows transport (`ControlMaster=no`, without `ControlPath`
-  or `ControlPersist`) and corresponding connection-lifecycle changes; or
-- selection of an OpenSSH build that implements ControlMaster multiplexing;
-
-followed by validation of Windows path handling (drive letters, separators,
-case-insensitive comparisons), file permissions, and DSH Host availability.
+Remaining considerations: the default Windows `MAX_PATH` limit (260 characters)
+can make deeply nested remote paths unusable as anchors; a future release may
+use a hashed anchor layout. Windows ACLs, PowerShell, Windows OpenSSH versions,
+and DSH on Windows were not tested here. Report failures with the Windows
+version, `ssh -V`, DSH version, and the failing operation.
 
 ## Installation
 
@@ -167,6 +192,12 @@ Use the DSH Plugin Manager installation target below, then enable the
 
 ```text
 github:DetLFY/dsh-ssh-remote
+```
+
+For this release, use the tag:
+
+```text
+github:DetLFY/dsh-ssh-remote#v0.2.0
 ```
 
 A full Git specification can be used to pin a revision:
@@ -215,6 +246,7 @@ shown read-only in the panel.
     commandTimeoutMs: 120000
     maxTransferBytes: 67108864
     transferTimeoutMs: 600000
+    sshCommand: ssh
     localRoots:
       - ~
     hosts:
@@ -250,6 +282,7 @@ shown read-only in the panel.
 | `commandTimeoutMs` | `120000` | Default timeout for `exec` and remote file operations. |
 | `maxTransferBytes` | `67108864` (64 MiB) | Maximum size for one `upload` or `download`. Range: 1 KiB to 512 MiB. |
 | `transferTimeoutMs` | `600000` (10 min) | Default timeout for one transfer. |
+| `sshCommand` | `ssh` (Windows: `%SystemRoot%\System32\OpenSSH\ssh.exe` if present) | Executable used for SSH operations. `~/` and (on Windows) `~\` are expanded. |
 | `localRoots` | `[<local home>]` | Local absolute path roots that remain local for file tools while a Session cwd is a remote mount. |
 
 ### `localRoots`
@@ -413,8 +446,9 @@ The plugin relies on DSH internals rather than a public plugin ABI. In particula
 An upgrade can break any of these integrations. Run the checks and a manual
 connection/mount test before updating a profile used for important work.
 
-CI runs `node --check` on the three JavaScript files and parses `package.json` and
-the locale JSON files. It does not provision an SSH server.
+CI runs `node --check` on the four JavaScript files, runs the platform helper
+tests with `node --test test/platform.test.mjs`, and parses `package.json` and the locale
+JSON files. It does not provision an SSH server.
 
 ## Development
 
@@ -424,6 +458,8 @@ No build or dependency installation is required.
 node --check index.js
 node --check mount.js
 node --check client.js
+node --check platform.js
+node --test test/platform.test.mjs
 ```
 
 Manual integration test outline:
@@ -436,7 +472,9 @@ Manual integration test outline:
    intent.
 5. Unmount and verify that plugin-archived Sessions return on the next mount.
 
-Do not use a production host for destructive tests.
+On Windows, additionally verify that an operation uses the native `ssh.exe`
+without multiplexing and that paths containing spaces and drive letters map
+correctly. Do not use a production host for destructive tests.
 
 ## License
 
