@@ -10,6 +10,7 @@ and has no build step.
 
 - Version: 0.1.0.
 - Verified against DSH 0.3.0-rc.4 (desktop profile, macOS).
+- Windows Host support is not implemented; see [Windows Hosts](#windows-hosts).
 - The bundle integrates with internal DSH services (`ctx.fs`, `ctx.tools`,
   `ctx.on('tools/execute')`, `webServer`, `workspaceRegistry`, `sessionQuery`).
   These interfaces are not stable across DSH releases. Re-test after upgrading
@@ -43,6 +44,8 @@ and has no build step.
 
 - Password and keyboard-interactive authentication are not supported. The plugin
   runs with `BatchMode=yes`; only keys and ssh-agent identities can authenticate.
+- Windows as the DSH Host is not supported in 0.1.0 (see
+  [Windows Hosts](#windows-hosts)).
 - Commands and tools inside a mounted workspace run on the remote host. They do
   not execute on the local machine and cannot read local files unless the file is
   transferred first.
@@ -126,13 +129,31 @@ does not change its intent. Removing a host deletes its intent entry.
 ## Requirements
 
 - DSH 0.3.0-rc.4 (verified). Other DSH versions are untested.
-- A Host platform supported by DSH with the system OpenSSH client (`ssh`). The
-  current implementation is verified on macOS; Host-side code uses Node.js APIs
-  available on macOS and Linux.
+- DSH on macOS or Linux with the system OpenSSH client (`ssh`). The current
+  implementation is verified on macOS. Windows Hosts are not supported in 0.1.0;
+  see [Windows Hosts](#windows-hosts).
 - Remote hosts with a POSIX shell and the following utilities: `sh`, `find`,
   `grep`, `stat`, `base64`, `head`, `tail`, `wc`, `cat`, `mkdir`.
 - Non-interactive SSH authentication: an SSH key or an ssh-agent identity. The
   remote account must not require a password or interactive verification prompt.
+
+### Windows Hosts
+
+Version 0.1.0 does not support Windows as the DSH Host side. The SSH transport
+unconditionally passes `ControlMaster=auto`, `ControlPath=...`, and
+`ControlPersist=300`. Native Win32-OpenSSH does not implement client-side
+ControlMaster multiplexing, so these options are expected to fail before a
+connection is established. The control-directory implementation also assumes
+POSIX file ownership and permission semantics.
+
+A Windows port would require at least one of:
+
+- a non-multiplexed Windows transport (`ControlMaster=no`, without `ControlPath`
+  or `ControlPersist`) and corresponding connection-lifecycle changes; or
+- selection of an OpenSSH build that implements ControlMaster multiplexing;
+
+followed by validation of Windows path handling (drive letters, separators,
+case-insensitive comparisons), file permissions, and DSH Host availability.
 
 ## Installation
 
